@@ -104,8 +104,11 @@ class PolestarParkingClimateTimerCalendar(PolestarEntity, CalendarEntity):
         return self._build_events(start_date, end_date)
 
     async def async_create_event(self, **kwargs) -> None:
-        """Create a parking climate timer in an empty slot."""
-        if self.timer is not None:
+        """Create a parking climate timer in an empty slot or over a switched-off one.
+
+        A switched-off timer is not drawn in the calendar, so it cannot be deleted from there.
+        """
+        if self.timer is not None and self.timer.activated:
             raise HomeAssistantError("This parking climate timer slot is already in use")
         timer = self._timer_from_event(kwargs)
         await self.coordinator.async_set_climate_timer(timer)

@@ -132,6 +132,49 @@ async def test_create_event_reads_home_assistant_start_key(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_create_event_replaces_a_switched_off_timer(monkeypatch):
+    calendar = _load_calendar(monkeypatch)
+    existing = ParkingClimateTimer(
+        timer_id="timer-1",
+        index=0,
+        ready_at_hour=14,
+        ready_at_minute=25,
+        activated=False,
+        weekdays=(Weekday.SATURDAY,),
+    )
+    coordinator = FakeCoordinator((existing,))
+    entity = calendar.PolestarParkingClimateTimerCalendar(coordinator, 0)
+
+    # Tuesday 11:12
+    await entity.async_create_event(**_event(datetime(2026, 12, 1, 11, 12, tzinfo=timezone.utc)))
+
+    assert coordinator.set_timers == [
+        ParkingClimateTimer(
+            timer_id="timer-1",
+            index=0,
+            ready_at_hour=11,
+            ready_at_minute=12,
+            activated=True,
+            repeat=False,
+            weekdays=(Weekday.TUESDAY,),
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_create_event_keeps_a_switched_on_timer(monkeypatch):
+    calendar = _load_calendar(monkeypatch)
+    existing = ParkingClimateTimer(timer_id="timer-1", index=0, ready_at_hour=7, ready_at_minute=35, activated=True)
+    coordinator = FakeCoordinator((existing,))
+    entity = calendar.PolestarParkingClimateTimerCalendar(coordinator, 0)
+
+    with pytest.raises(FakeHomeAssistantError, match="already in use"):
+        await entity.async_create_event(**_event(datetime(2026, 12, 1, 11, 12, tzinfo=timezone.utc)))
+
+    assert coordinator.set_timers == []
+
+
+@pytest.mark.asyncio
 async def test_update_event_reads_home_assistant_start_key(monkeypatch):
     calendar = _load_calendar(monkeypatch)
     existing = ParkingClimateTimer(timer_id="timer-1", index=0, ready_at_hour=7, ready_at_minute=35)
