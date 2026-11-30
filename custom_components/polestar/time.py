@@ -26,14 +26,14 @@ class PolestarTimeDescription(TimeEntityDescription):
 TIMES: tuple[PolestarTimeDescription, ...] = (
     PolestarTimeDescription(
         key="charge_timer_start",
-        name="Charge timer start",
+        name="Charge schedule start",
         icon="mdi:clock-start",
         entity_category=EntityCategory.CONFIG,
         value_attr="start",
     ),
     PolestarTimeDescription(
         key="charge_timer_stop",
-        name="Charge timer stop",
+        name="Charge schedule stop",
         icon="mdi:clock-end",
         entity_category=EntityCategory.CONFIG,
         value_attr="stop",

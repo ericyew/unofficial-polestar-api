@@ -50,7 +50,7 @@ SWITCHES: tuple[PolestarSwitchDescription, ...] = (
     ),
     PolestarSwitchDescription(
         key="charging",
-        name="Override schedule",
+        name="Override charge schedule",
         icon="mdi:ev-station",
         is_on_fn=lambda d: d.charge_override.is_overridden if d.charge_override else None,
         turn_on_fn=lambda c: c.async_start_charging(),
@@ -59,7 +59,7 @@ SWITCHES: tuple[PolestarSwitchDescription, ...] = (
     ),
     PolestarSwitchDescription(
         key="charge_timer",
-        name="Charge timer",
+        name="Charge schedule",
         icon="mdi:clock-outline",
         entity_category=EntityCategory.CONFIG,
         is_on_fn=lambda d: d.charge_timer.timer.activated if d.charge_timer and d.charge_timer.timer else None,
@@ -99,9 +99,14 @@ class PolestarSwitch(OptimisticStateMixin, PolestarEntity, SwitchEntity):
 
     @property
     def name(self) -> str:
-        """The charge timer says when an override has paused it, as the app does."""
+        """The charge schedule says when an override has paused it, as the app does."""
         name = self.entity_description.name
         return f"{name} (paused)" if self._schedule_paused else name
+
+    @property
+    def suggested_object_id(self) -> str:
+        """Keep "(paused)" out of the entity ID of a newly added entity."""
+        return self.entity_description.name
 
     @property
     def extra_state_attributes(self) -> dict[str, bool] | None:

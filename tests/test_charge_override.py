@@ -1,4 +1,4 @@
-"""The "Override schedule" switch follows the car's charge override, and pauses the schedule."""
+"""The "Override charge schedule" switch follows the car's charge override, and pauses the schedule."""
 
 from __future__ import annotations
 
@@ -173,7 +173,7 @@ def _switch(modules, key: str, override: ChargeOverride | None):
 def test_override_switch_follows_the_override_not_charging(monkeypatch, override, expected):
     switch = _switch(_load_switch(monkeypatch), "charging", override)
 
-    assert switch.name == "Override schedule"
+    assert switch.name == "Override charge schedule"
     assert switch.is_on is expected
 
 
@@ -183,5 +183,12 @@ def test_charge_timer_shows_paused_while_overridden(monkeypatch):
     paused = _switch(modules, "charge_timer", ACTIVE)
     running = _switch(modules, "charge_timer", INACTIVE)
 
-    assert (paused.name, paused.is_on, paused.extra_state_attributes) == ("Charge timer (paused)", False, {"paused": True})
-    assert (running.name, running.is_on, running.extra_state_attributes) == ("Charge timer", True, {"paused": False})
+    assert (paused.name, paused.is_on, paused.extra_state_attributes) == ("Charge schedule (paused)", False, {"paused": True})
+    assert (running.name, running.is_on, running.extra_state_attributes) == ("Charge schedule", True, {"paused": False})
+
+
+@pytest.mark.parametrize("override", [ACTIVE, INACTIVE])
+def test_paused_is_kept_out_of_the_entity_id(monkeypatch, override):
+    switch = _switch(_load_switch(monkeypatch), "charge_timer", override)
+
+    assert switch.suggested_object_id == "Charge schedule"

@@ -735,7 +735,7 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
         """Override the charge schedule so the car charges now."""
         return await self._async_charge_override(
             self.vehicle.start_charging,
-            "Override schedule failed",
+            "Override charge schedule failed",
             "It only works while a charge schedule is on.",
         )
 
@@ -807,7 +807,7 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
             await self.async_request_attrs_refresh("charge_override")
             if self.charge_schedule_paused:
                 raise HomeAssistantError(
-                    "Can't edit the charge schedule while it is paused. Turn off Override schedule first."
+                    "Can't edit the charge schedule while it is paused. Turn off Override charge schedule first."
                 )
 
         def _daily(t: dt_time) -> DailyTime:
@@ -828,7 +828,7 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
         )
         response = await self.vehicle.set_charge_timer(timer)
         if not self._command_succeeded(response):
-            raise HomeAssistantError(self._command_error_message(response, "Set charge timer command failed"))
+            raise HomeAssistantError(self._command_error_message(response, "Set charge schedule command failed"))
         self._schedule_background_refresh("charge_timer")
         return response
 

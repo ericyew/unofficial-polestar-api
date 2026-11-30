@@ -21,7 +21,7 @@
       },
       "vehicle": {
         "title": "Select your vehicle",
-        "description": "Battery, location, climate, and door/lock status are updated in real-time via streaming. The polling interval controls how often other data is fetched: odometer, tyre health, charging settings (target SOC, amp limit, charge timer), charge locations, climate timers, weather, and OTA updates.",
+        "description": "Battery, location, climate, and door/lock status are updated in real-time via streaming. The polling interval controls how often other data is fetched: odometer, tyre health, charging settings (target SOC, amp limit, charge schedule), charge locations, climate timers, weather, and OTA updates.",
         "data": {
           "vin": "Vehicle",
           "update_interval": "Polling interval (seconds)"
