@@ -758,3 +758,49 @@ layout_config:
 
 </details>
 {% endraw %}
+
+---
+
+## Single climate timer (cars with one timer, such as a Polestar 4)
+
+Standard cards only. Replace `VIN` as above. The day buttons grey out unless "repeat weekly" is on.
+
+```yaml
+type: vertical-stack
+cards:
+  - type: entities
+    title: Parking climate timer
+    show_header_toggle: false
+    entities:
+      - entity: switch.polestar_VIN_parking_climate_timer
+        name: Timer
+      - entity: time.polestar_VIN_parking_climate_timer_departure_time
+        name: Departure time
+      - entity: switch.polestar_VIN_parking_climate_timer_repeat_weekly
+        name: Repeat weekly
+  - type: glance
+    columns: 7
+    show_state: false
+    entities:
+      - entity: switch.polestar_VIN_parking_climate_timer_monday
+        name: Mo
+        tap_action: {action: toggle}
+      - entity: switch.polestar_VIN_parking_climate_timer_tuesday
+        name: Tu
+        tap_action: {action: toggle}
+      - entity: switch.polestar_VIN_parking_climate_timer_wednesday
+        name: We
+        tap_action: {action: toggle}
+      - entity: switch.polestar_VIN_parking_climate_timer_thursday
+        name: Th
+        tap_action: {action: toggle}
+      - entity: switch.polestar_VIN_parking_climate_timer_friday
+        name: Fr
+        tap_action: {action: toggle}
+      - entity: switch.polestar_VIN_parking_climate_timer_saturday
+        name: Sa
+        tap_action: {action: toggle}
+      - entity: switch.polestar_VIN_parking_climate_timer_sunday
+        name: Su
+        tap_action: {action: toggle}
+```

@@ -250,10 +250,9 @@ def _timer_id_from_entity_id(hass: HomeAssistant, coordinator: PolestarCoordinat
     if not suffix.startswith("parking_climate_timer_"):
         return None
 
-    try:
-        slot = int(suffix.rsplit("_", 1)[1]) - 1
-    except ValueError:
-        return None
+    # Calendar ids end in the slot number; the app-style switches belong to the only slot.
+    tail = suffix.rsplit("_", 1)[1]
+    slot = int(tail) - 1 if tail.isdigit() else 0
 
     timers = sorted(coordinator.data.climate_timers if coordinator.data else [], key=lambda timer: timer.index)
     for timer in timers:

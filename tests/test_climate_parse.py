@@ -92,18 +92,3 @@ def test_end_time_only_while_the_climate_runs(monkeypatch):
     assert utils.climate_end_time(_climate(active=False, ending_at=10_000)) is None
     assert utils.climate_end_time(_climate(ending_at=None)) is None
     assert utils.climate_end_time(None) is None
-
-
-def test_a_single_climate_timer_has_no_number(monkeypatch):
-    utils = _utils(monkeypatch)
-
-    assert utils.climate_timer_label(0, 1, "Parking climate timer") == "Parking climate timer"
-    assert utils.climate_timer_label(0, 1, "Timer") == "Timer"
-
-
-def test_several_or_unknown_climate_timers_keep_their_numbers(monkeypatch):
-    utils = _utils(monkeypatch)
-
-    assert utils.climate_timer_label(0, 3, "Parking climate timer") == "Parking climate timer 1"
-    assert utils.climate_timer_label(2, 3, "Timer") == "Timer 3"
-    assert utils.climate_timer_label(1, None, "Timer") == "Timer 2"

@@ -1,4 +1,4 @@
-"""Time platform for Polestar charge timer controls."""
+"""Time platform for the charge schedule and the parking climate timer departure time."""
 
 from __future__ import annotations
 
@@ -10,10 +10,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import PolestarCoordinator
-from .entity import OptimisticStateMixin, PolestarEntity
+from .entity import OptimisticStateMixin, PolestarEntity, async_filter_supported_entities
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -52,6 +53,9 @@ async def async_setup_entry(
     for coordinator in data["coordinators"].values():
         for description in TIMES:
             entities.append(PolestarChargeTimerTime(coordinator, description))
+        if getattr(coordinator.vehicle, "max_climate_timers", None) == 1:
+            departure = [PolestarClimateTimerDeparture(coordinator)]
+            entities.extend(async_filter_supported_entities(hass, coordinator, "time", departure))
     async_add_entities(entities)
 
 
@@ -92,3 +96,26 @@ class PolestarChargeTimerTime(OptimisticStateMixin, PolestarEntity, TimeEntity):
         except Exception:
             self._clear_optimistic()
             raise
+
+
+class PolestarClimateTimerDeparture(PolestarEntity, TimeEntity):
+    """The departure time of a car with one parking climate timer."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_name = "Parking climate timer departure time"
+    _attr_icon = "mdi:clock-outline"
+    required_fetch = "climate_timers"
+
+    def __init__(self, coordinator: PolestarCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{self._vehicle.vin}_parking_climate_timer_departure"
+
+    @property
+    def native_value(self) -> dt_time | None:
+        timer = self.coordinator.climate_timer
+        if timer is None:
+            return None
+        return dt_time(hour=timer.ready_at_hour, minute=timer.ready_at_minute)
+
+    async def async_set_value(self, value: dt_time) -> None:
+        await self.coordinator.async_edit_climate_timer(dt_util.now(), departure=value)

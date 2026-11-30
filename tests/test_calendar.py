@@ -89,12 +89,17 @@ def _load_calendar(monkeypatch):
     monkeypatch.setitem(sys.modules, package_name, package)
     _stub_module(monkeypatch, f"{package_name}.const", DOMAIN="polestar")
     _stub_module(monkeypatch, f"{package_name}.coordinator", PolestarCoordinator=FakeCoordinator)
-    _stub_module(monkeypatch, f"{package_name}.entity", PolestarEntity=FakeEntity, async_filter_supported_entities=None)
+    _stub_module(
+        monkeypatch,
+        f"{package_name}.entity",
+        PolestarEntity=FakeEntity,
+        async_filter_supported_entities=None,
+        async_remove_registered_entities=None,
+    )
     _stub_module(
         monkeypatch,
         f"{package_name}.utils",
         serialize_parking_climate_timer=lambda timer: {},
-        climate_timer_label=lambda slot, max_timers, name: name,
     )
 
     spec = importlib.util.spec_from_file_location(f"{package_name}.calendar", component_dir / "calendar.py")

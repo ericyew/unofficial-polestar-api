@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
-from datetime import time as dt_time, timedelta
+from datetime import datetime, time as dt_time, timedelta
 from typing import TYPE_CHECKING, Any
 
 from grpclib.const import Status as GrpcStatus
@@ -16,7 +16,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from polestar_api.exceptions import AuthError, TokenExpiredError, is_unsupported_feature_error
+from polestar_api.exceptions import ApiError, AuthError, TokenExpiredError, is_unsupported_feature_error
 from polestar_api.models.availability import Availability
 from polestar_api.models.battery import Battery
 from polestar_api.models.charge_location import ChargeLocation
@@ -48,7 +48,7 @@ from polestar_api.models.precleaning import PreCleaningInfo
 from polestar_api.models.weather import WeatherReport
 
 from .const import CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL, STREAM_MAX_RETRIES, STREAM_RETRY_DELAY
-from .utils import local_utc_offset_minutes
+from .utils import edited_climate_timer, local_utc_offset_minutes, same_climate_timer
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -80,6 +80,7 @@ _CAPABILITY_FETCHES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("supports_rear_seat_heating", ("rear_seat_heating",)),
 )
 _CLIMATE_TIMER_SLOTS = 3
+_CLIMATE_TIMER_PENDING_TTL = 60.0
 
 # Attributes whose entities are disabled when the first poll succeeds but returns no data at all.
 _DISABLE_WHEN_EMPTY = ("precleaning",)
@@ -202,6 +203,8 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
             self._unsupported_fetches.update(
                 f"climate_timer_slot_{slot}" for slot in range(max_timers + 1, _CLIMATE_TIMER_SLOTS + 1)
             )
+        self._climate_timer_lock = asyncio.Lock()
+        self._pending_climate_timer: tuple[ParkingClimateTimer, float] | None = None
         self._empty_fetches: set[str] = set()
         self._no_data_fetches: set[str] = set()
         self._climate_started_at: float | None = None
@@ -903,6 +906,7 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
     async def async_delete_climate_timer(self, timer_id: str) -> None:
         """Delete a parking climate timer."""
         await self.vehicle.delete_climate_timer(timer_id)
+        self._pending_climate_timer = None
         self._schedule_background_refresh("climate_timers")
 
     async def async_set_climate_timer(self, timer: ParkingClimateTimer) -> int:
@@ -910,6 +914,45 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
         status = await self.vehicle.set_climate_timer(timer)
         self._schedule_background_refresh("climate_timers")
         return status
+
+    @property
+    def climate_timer(self) -> ParkingClimateTimer | None:
+        """The timer of a car with one slot, including a change the server has not shown yet."""
+        timers = self.data.climate_timers if self.data else []
+        stored = next((timer for timer in timers if timer.index == 0), None)
+        if self._pending_climate_timer is None:
+            return stored
+        pending, deadline = self._pending_climate_timer
+        if time.monotonic() >= deadline or (stored is not None and same_climate_timer(stored, pending)):
+            self._pending_climate_timer = None
+            return stored
+        if stored is not None and stored.timer_id:
+            return replace(pending, timer_id=stored.timer_id)
+        return pending
+
+    async def async_edit_climate_timer(self, now: datetime, **changes: Any) -> None:
+        """Change one thing about the timer of a car with one slot.
+
+        The lock and the pending value keep quick successive changes (several days) from
+        overwriting each other.
+        """
+        failed = "Set parking climate timer failed"
+        async with self._climate_timer_lock:
+            try:
+                timer = edited_climate_timer(self.climate_timer, now, **changes)
+            except ValueError as err:
+                raise HomeAssistantError(str(err)) from err
+            try:
+                status = await asyncio.wait_for(self.vehicle.set_climate_timer(timer), timeout=30)
+            except TimeoutError as err:
+                raise HomeAssistantError(f"{failed} (timed out)") from err
+            except (ApiError, GRPCError) as err:
+                raise HomeAssistantError(f"{failed}: {err}") from err
+            if not status:
+                raise HomeAssistantError(f"{failed}: Polestar did not answer")
+            self._pending_climate_timer = (timer, time.monotonic() + _CLIMATE_TIMER_PENDING_TTL)
+            self.async_update_listeners()
+        self._schedule_background_refresh("climate_timers")
 
     async def async_set_climate_timer_settings(
         self, settings: ParkingClimateTimerSettings,
