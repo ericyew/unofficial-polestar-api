@@ -25,9 +25,12 @@ from polestar_api.models.charge_location import ChargeLocation, ChargeLocationTy
 from polestar_api.models.charging import (
     AmpLimitResponse,
     BatteryChargeTimer,
+    ChargeOverride,
+    ChargeOverrideReplyStatus,
     ChargeTargetLevelSettingType,
     ChargeTimerResponse,
     DailyTime,
+    OverrideChargeTimerState,
     TargetSocResponse,
 )
 from polestar_api.models.climate import (
@@ -105,6 +108,7 @@ class DemoVehicle:
         self._target_soc = 80
         self._target_soc_setting_type = ChargeTargetLevelSettingType.DAILY
         self._amp_limit = 16
+        self._charge_overridden = False
         self._charge_timer = BatteryChargeTimer(
             start=DailyTime(hour=22, minute=0),
             stop=DailyTime(hour=6, minute=0),
@@ -443,14 +447,26 @@ class DemoVehicle:
         self._climate_on = False
 
     async def start_charging(self) -> int:
-        _LOGGER.info("Demo: start charging")
+        _LOGGER.info("Demo: override charge schedule")
         self._charging = True
-        return 0
+        self._charge_overridden = True
+        return ResponseStatusCode.SUCCESS
 
     async def stop_charging(self) -> int:
-        _LOGGER.info("Demo: stop charging")
+        _LOGGER.info("Demo: resume charge schedule")
         self._charging = False
-        return 0
+        self._charge_overridden = False
+        return ResponseStatusCode.SUCCESS
+
+    async def get_charge_override(self) -> ChargeOverride:
+        return ChargeOverride(
+            status=ChargeOverrideReplyStatus.SUCCESS,
+            state=(
+                OverrideChargeTimerState.ACTIVE
+                if self._charge_overridden
+                else OverrideChargeTimerState.NOT_ACTIVE
+            ),
+        )
 
     async def start_precleaning(self) -> None:
         _LOGGER.info("Demo: start precleaning")

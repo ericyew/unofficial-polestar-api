@@ -50,9 +50,9 @@ SWITCHES: tuple[PolestarSwitchDescription, ...] = (
     ),
     PolestarSwitchDescription(
         key="charging",
-        name="Charging",
+        name="Override schedule",
         icon="mdi:ev-station",
-        is_on_fn=lambda d: d.battery.is_charging if d.battery else None,
+        is_on_fn=lambda d: d.charge_override.is_overridden if d.charge_override else None,
         turn_on_fn=lambda c: c.async_start_charging(),
         turn_off_fn=lambda c: c.async_stop_charging(),
         capability="charging",
@@ -94,6 +94,22 @@ class PolestarSwitch(OptimisticStateMixin, PolestarEntity, SwitchEntity):
         self._attr_unique_id = f"{self._vehicle.vin}_{description.key}"
 
     @property
+    def _schedule_paused(self) -> bool:
+        return self.entity_description.key == "charge_timer" and self.coordinator.charge_schedule_paused
+
+    @property
+    def name(self) -> str:
+        """The charge timer says when an override has paused it, as the app does."""
+        name = self.entity_description.name
+        return f"{name} (paused)" if self._schedule_paused else name
+
+    @property
+    def extra_state_attributes(self) -> dict[str, bool] | None:
+        if self.entity_description.key != "charge_timer":
+            return None
+        return {"paused": self._schedule_paused}
+
+    @property
     def available(self) -> bool:
         """Return False if the car doesn't support this command."""
         cap = self.entity_description.capability
@@ -105,6 +121,8 @@ class PolestarSwitch(OptimisticStateMixin, PolestarEntity, SwitchEntity):
     def is_on(self) -> bool | None:
         if self.coordinator.data is None:
             return None
+        if self._schedule_paused:
+            return False
         try:
             real_value = self.entity_description.is_on_fn(self.coordinator.data)
         except (AttributeError, TypeError):

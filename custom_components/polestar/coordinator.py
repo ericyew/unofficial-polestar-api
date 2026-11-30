@@ -23,6 +23,7 @@ from polestar_api.models.charge_location import ChargeLocation
 from polestar_api.models.charging import (
     AmpLimitResponse,
     BatteryChargeTimer,
+    ChargeOverride,
     ChargeTargetLevelSettingType,
     ChargeTimerResponse,
     DailyTime,
@@ -131,6 +132,7 @@ class PolestarVehicleData:
     target_soc: TargetSocResponse | None = None
     amp_limit: AmpLimitResponse | None = None
     charge_timer: ChargeTimerResponse | None = None
+    charge_override: ChargeOverride | None = None
     charge_locations: list[ChargeLocation] | None = None
     current_charge_location: dict[str, Any] | None = None
     climate_timers: list[ParkingClimateTimer] = field(default_factory=list)
@@ -154,6 +156,7 @@ _FETCH_ATTRS: tuple[tuple[str, str], ...] = (
     ("target_soc", "get_target_soc"),
     ("amp_limit", "get_amp_limit"),
     ("charge_timer", "get_charge_timer"),
+    ("charge_override", "get_charge_override"),
     ("charge_locations", "get_charge_locations"),
     ("current_charge_location", "is_at_charge_location"),
     ("climate_timers", "get_climate_timers"),
@@ -722,24 +725,39 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
         )
         self._schedule_background_refresh("precleaning")
 
+    @property
+    def charge_schedule_paused(self) -> bool:
+        """Whether the charge schedule is currently overridden."""
+        override = self.data.charge_override if self.data else None
+        return override is not None and override.is_overridden is True
+
     async def async_start_charging(self) -> int:
-        """Start immediate charging."""
-        response = await self.async_run_command(
+        """Override the charge schedule so the car charges now."""
+        return await self._async_charge_override(
             self.vehicle.start_charging,
-            error_message="Start charging command failed",
-            capability="charging",
+            "Override schedule failed",
+            "It only works while a charge schedule is on.",
         )
-        self._schedule_background_refresh("battery")
-        return response
 
     async def async_stop_charging(self) -> int:
-        """Stop charging."""
-        response = await self.async_run_command(
+        """Resume the charge schedule."""
+        return await self._async_charge_override(
             self.vehicle.stop_charging,
-            error_message="Stop charging command failed",
-            capability="charging",
+            "Resume schedule failed",
+            "It only works while the schedule is overridden; it cannot stop an unscheduled charge.",
         )
-        self._schedule_background_refresh("battery")
+
+    async def _async_charge_override(
+        self, command: Callable[[], Awaitable[int]], error_message: str, hint: str
+    ) -> int:
+        try:
+            response = await self.async_run_command(command, error_message=error_message, capability="charging")
+        except HomeAssistantError as err:
+            status = getattr(self.vehicle, "last_charge_override_status", None)
+            if status is None or status.name == "SUCCESS":
+                raise
+            raise HomeAssistantError(f"{error_message}: Polestar replied {status.name}. {hint}") from err
+        self._schedule_background_refresh("battery", "charge_override", "charge_timer")
         return response
 
     async def async_open_windows(self) -> Any:
@@ -784,6 +802,14 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
         activated: bool | None = None,
     ) -> ChargeTimerResponse:
         """Set the global charge timer while preserving unspecified fields."""
+        if self.charge_schedule_paused:
+            # The car may have resumed the schedule by itself since the last poll.
+            await self.async_request_attrs_refresh("charge_override")
+            if self.charge_schedule_paused:
+                raise HomeAssistantError(
+                    "Can't edit the charge schedule while it is paused. Turn off Override schedule first."
+                )
+
         def _daily(t: dt_time) -> DailyTime:
             return DailyTime(
                 hour=t.hour,

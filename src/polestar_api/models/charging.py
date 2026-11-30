@@ -120,6 +120,59 @@ class ChargeNowResponse(ProtoMessage, schema={1: "response_status"}):
     response_status: ResponseStatus | None = None
 
 
+# -- Charge schedule override --
+
+
+class ChargeOverrideReplyStatus(IntEnum):
+    """Reply status of the charge-now calls (not the same numbering as ResponseStatusCode)."""
+
+    UNKNOWN_ERROR = 0
+    SUCCESS = 1
+    VALIDATION_ERROR = 2
+    INTERNAL_ERROR = 3
+    NOT_FOUND = 4
+
+
+class OverrideChargeTimerAction(IntEnum):
+    """The button the official app offers."""
+
+    UNSPECIFIED = 0
+    CHARGE_NOW = 1
+    RESUME_SCHEDULE = 2
+    NOT_APPLICABLE = 3
+
+
+class OverrideChargeTimerState(IntEnum):
+    UNSPECIFIED = 0
+    NOT_ACTIVE = 1
+    ACTIVE_PENDING = 2
+    ACTIVE = 3
+    NOT_ACTIVE_PENDING = 4
+
+
+@dataclass(frozen=True)
+class ChargeOverride(ProtoMessage, schema={1: "status", 2: "action", 3: "state", 4: "updated_at"}):
+    """Whether the charge schedule is currently overridden ("charge now")."""
+
+    status: ChargeOverrideReplyStatus = ChargeOverrideReplyStatus.UNKNOWN_ERROR
+    action: OverrideChargeTimerAction = OverrideChargeTimerAction.UNSPECIFIED
+    state: OverrideChargeTimerState = OverrideChargeTimerState.UNSPECIFIED
+    updated_at: int = 0
+
+    @property
+    def is_overridden(self) -> bool | None:
+        """True while overridden (or about to be), None when the car does not say."""
+        if self.state in (OverrideChargeTimerState.ACTIVE, OverrideChargeTimerState.ACTIVE_PENDING):
+            return True
+        if self.state in (OverrideChargeTimerState.NOT_ACTIVE, OverrideChargeTimerState.NOT_ACTIVE_PENDING):
+            return False
+        if self.action == OverrideChargeTimerAction.RESUME_SCHEDULE:
+            return True
+        if self.action == OverrideChargeTimerAction.CHARGE_NOW:
+            return False
+        return None
+
+
 # -- Stop / Resume Charging --
 
 

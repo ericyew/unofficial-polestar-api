@@ -15,6 +15,8 @@ from .models.precleaning import PreCleaningInfo
 from .models.charging import (
     AmpLimitResponse,
     BatteryChargeTimer,
+    ChargeOverride,
+    ChargeOverrideReplyStatus,
     ChargeTargetLevelSettingType,
     ChargeTimerResponse,
     TargetSocResponse,
@@ -344,12 +346,21 @@ class Vehicle:
     # -- Charge Now --
 
     async def start_charging(self) -> int:
-        """Start charging immediately."""
+        """Override the charge schedule and charge now. Needs an active schedule."""
         return await self._charge_now.start()
 
     async def stop_charging(self) -> int:
-        """Stop charging."""
+        """Resume the charge schedule. This does not stop an unscheduled charging session."""
         return await self._charge_now.stop()
+
+    async def get_charge_override(self) -> ChargeOverride | None:
+        """Whether the charge schedule is overridden. Not yet confirmed on any model."""
+        return await self._charge_now.get()
+
+    @property
+    def last_charge_override_status(self) -> ChargeOverrideReplyStatus | None:
+        """Polestar's reply to the last start_charging or stop_charging call."""
+        return self._charge_now.last_reply_status
 
     # -- Charge Locations --
 

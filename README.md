@@ -102,9 +102,10 @@ automatically and re-enable if a future software update adds support.
 
 ## FAQ
 
-**The charging switch doesnt work?**
-It uses the same `StartOverride`/`StopOverrideChargeTimer` calls as the official app, which only override an *active* charge schedule. If no schedule is active (the car is charging freely),
-there's nothing to override, so the switch has no effect. I have yet to find an API to directly start/stop a charge session.
+**The "Override schedule" switch is refused?**
+It uses the same `StartOverride`/`StopOverrideChargeTimer` calls as the official app, which only override an *active* charge schedule.
+On pauses the schedule and charges now; off resumes the schedule. If no schedule is active (the car is charging freely),
+there's nothing to override, so Polestar refuses it. I have yet to find an API to directly start/stop a charge session.
 The only ways to stop a free charge is to set a charge schedule that excludes the current time, or to set the target SOC lower than the current SOC.
 
 ## Disclaimer
