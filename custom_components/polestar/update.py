@@ -9,8 +9,9 @@ from homeassistant.components.update import (
     UpdateEntityFeature,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
@@ -18,7 +19,7 @@ from .const import DOMAIN
 from .coordinator import PolestarCoordinator
 from .entity import PolestarEntity
 from polestar_api.models.ota import SoftwareState
-from .utils import enum_name, timestamp_to_iso
+from .utils import enum_name, installed_software_version, timestamp_to_iso
 
 _IN_PROGRESS_STATES = {
     SoftwareState.DOWNLOAD_STARTED,
@@ -60,6 +61,7 @@ class PolestarOtaUpdate(PolestarEntity, UpdateEntity, RestoreEntity):
         """Restore the last known installed version across restarts."""
         await super().async_added_to_hass()
         if self.coordinator.installed_version_cache:
+            self._sync_device_version()
             return
         last_state = await self.async_get_last_state()
         if last_state is None:
@@ -68,31 +70,40 @@ class PolestarOtaUpdate(PolestarEntity, UpdateEntity, RestoreEntity):
         if isinstance(installed_version, str) and installed_version:
             self.coordinator.restore_installed_version_cache(installed_version)
 
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._sync_device_version()
+        super()._handle_coordinator_update()
+
+    def _sync_device_version(self) -> None:
+        """Keep the device page current; device_info is only read when entities are added."""
+        version = self.coordinator.installed_version_cache
+        if not version or self.device_entry is None:
+            return
+        registry = dr.async_get(self.hass)
+        device = registry.async_get(self.device_entry.id)
+        if device is not None and device.sw_version != version:
+            registry.async_update_device(device.id, sw_version=version)
+
     @property
     def available(self) -> bool:
-        return super().available and self.coordinator.data is not None and self.coordinator.data.software is not None
+        if not super().available or self.coordinator.data is None:
+            return False
+        return self.coordinator.data.software is not None or self.installed_version is not None
 
     @property
     def installed_version(self) -> str | None:
         if self.coordinator.installed_version_cache:
             return self.coordinator.installed_version_cache
-        if (
-            self.coordinator.data
-            and self.coordinator.data.software
-            and self.coordinator.data.software.state in {
-                SoftwareState.UNKNOWN,
-                SoftwareState.INSTALLATION_COMPLETED,
-                SoftwareState.INSTALLATION_UNKNOWN,
-            }
-        ):
-            return self.coordinator.data.software.new_sw_version or None
-        return None
+        return installed_software_version(self.coordinator.data) if self.coordinator.data else None
 
     @property
     def latest_version(self) -> str | None:
-        if self.coordinator.data and self.coordinator.data.software:
-            return self.coordinator.data.software.new_sw_version or None
-        return None
+        software = self.coordinator.data.software if self.coordinator.data else None
+        # A completed record offers nothing, and may name an older version than the car has.
+        if software is None or software.state == SoftwareState.INSTALLATION_COMPLETED:
+            return self.installed_version
+        return software.new_sw_version or self.installed_version
 
     @property
     def in_progress(self) -> bool | int:

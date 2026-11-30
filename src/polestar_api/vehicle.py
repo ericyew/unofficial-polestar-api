@@ -150,6 +150,16 @@ class Vehicle:
                 self.model_year = int(car.model_year)
         self.registration_no = self.registration_no or my_car.registration_plate or None
 
+    async def get_installed_software_version(self) -> str | None:
+        """The software version on the car, as the car information service reports it.
+
+        The OTA record (``get_software_info``) can lag behind. Confirmed on a Polestar 4.
+        """
+        my_car = await self._car_information.get_my_car()
+        if my_car is None or my_car.car is None:
+            return None
+        return my_car.car.consumer_software_version or None
+
     # -- Battery --
 
     async def get_battery(self) -> Battery | None:

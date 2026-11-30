@@ -62,6 +62,7 @@ from .utils import (
     climate_minutes_remaining,
     enum_name,
     enum_options,
+    installed_software_version,
     serialize_charge_location,
 )
 
@@ -474,7 +475,7 @@ SENSORS: tuple[PolestarSensorDescription, ...] = (
         key="software_version",
         name="Software version",
         icon="mdi:update",
-        value_fn=lambda d: d.software.new_sw_version if d.software else None,
+        value_fn=installed_software_version,
     ),
     PolestarSensorDescription(
         key="software_state",

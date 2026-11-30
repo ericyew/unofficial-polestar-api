@@ -39,7 +39,7 @@ from polestar_api.models.exterior import ExteriorStatus
 from polestar_api.models.health import Health
 from polestar_api.models.invocation import InvocationStatus
 from polestar_api.models.odometer import OdometerStatus
-from polestar_api.models.ota import CarSoftwareInfo, Scheduler, SoftwareState
+from polestar_api.models.ota import CarSoftwareInfo, Scheduler
 from polestar_api.models.parking_climate_timer import (
     ParkingClimateTimer,
     ParkingClimateTimerSettings,
@@ -48,7 +48,12 @@ from polestar_api.models.precleaning import PreCleaningInfo
 from polestar_api.models.weather import WeatherReport
 
 from .const import CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL, STREAM_MAX_RETRIES, STREAM_RETRY_DELAY
-from .utils import edited_climate_timer, local_utc_offset_minutes, same_climate_timer
+from .utils import (
+    edited_climate_timer,
+    installed_software_version,
+    local_utc_offset_minutes,
+    same_climate_timer,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -129,6 +134,7 @@ class PolestarVehicleData:
     precleaning: PreCleaningInfo | None = None
     weather: WeatherReport | None = None
     software: CarSoftwareInfo | None = None
+    installed_software_version: str | None = None
     ota_schedule: Scheduler | None = None
     target_soc: TargetSocResponse | None = None
     amp_limit: AmpLimitResponse | None = None
@@ -153,6 +159,7 @@ _FETCH_ATTRS: tuple[tuple[str, str], ...] = (
     ("precleaning", "get_precleaning"),
     ("weather", "get_weather"),
     ("software", "get_software_info"),
+    ("installed_software_version", "get_installed_software_version"),
     ("ota_schedule", "get_ota_schedule"),
     ("target_soc", "get_target_soc"),
     ("amp_limit", "get_amp_limit"),
@@ -406,7 +413,7 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
         if self.data is None:
             self._record_no_data_fetches()
         data = replace(self.data or previous, **values)
-        self._update_installed_version_cache(data.software)
+        self._update_installed_version_cache(data)
         self._unsupported_commands.clear()
         self._restart_dead_streams()
         return data
@@ -434,8 +441,8 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
             return
 
         data = replace(previous, **values)
-        if "software" in values:
-            self._update_installed_version_cache(data.software)
+        if "software" in values or "installed_software_version" in values:
+            self._update_installed_version_cache(data)
         self._async_push_data(data)
 
     _STREAMS: dict[str, str] = {
@@ -969,13 +976,8 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
             return software.software_id
         raise HomeAssistantError("No OTA software id is available for this vehicle")
 
-    def _update_installed_version_cache(self, software: CarSoftwareInfo | None) -> None:
-        """Track the best known installed version for OTA entity state."""
-        if software is None or not software.new_sw_version:
-            return
-        if software.state in {
-            SoftwareState.UNKNOWN,
-            SoftwareState.INSTALLATION_COMPLETED,
-            SoftwareState.INSTALLATION_UNKNOWN,
-        }:
-            self._installed_version_cache = software.new_sw_version
+    def _update_installed_version_cache(self, data: PolestarVehicleData) -> None:
+        """Track the best known installed version for the update entity and device page."""
+        version = installed_software_version(data)
+        if version:
+            self._installed_version_cache = version

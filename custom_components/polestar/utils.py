@@ -11,6 +11,7 @@ from homeassistant.util import dt as dt_util
 
 from polestar_api.models.charge_location import ChargeLocation
 from polestar_api.models.common import Timestamp, Weekday
+from polestar_api.models.ota import SoftwareState
 from polestar_api.models.parking_climate_timer import ParkingClimateTimer
 
 
@@ -65,6 +66,16 @@ def timestamp_to_iso(value: Timestamp | None) -> str | None:
         return None
     dt_value = datetime.fromtimestamp(value.seconds + (value.nanos / 1_000_000_000), tz=dt_util.UTC)
     return dt_value.isoformat()
+
+
+def installed_software_version(data: Any) -> str | None:
+    """The version on the car; the OTA record counts only once its install has completed."""
+    if data.installed_software_version:
+        return data.installed_software_version
+    software = data.software
+    if software is not None and software.state == SoftwareState.INSTALLATION_COMPLETED:
+        return software.new_sw_version or None
+    return None
 
 
 def serialize_weekdays(days: tuple[Weekday, ...]) -> list[str]:

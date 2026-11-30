@@ -112,14 +112,7 @@ class PolestarEntity(CoordinatorEntity[PolestarCoordinator]):
             manufacturer="Polestar",
             model=v.model_name,
             serial_number=v.vin,
-            sw_version=(
-                self.coordinator.installed_version_cache
-                or (
-                    self.coordinator.data.software.new_sw_version
-                    if self.coordinator.data and self.coordinator.data.software
-                    else None
-                )
-            ),
+            sw_version=self.coordinator.installed_version_cache,
         )
 
 

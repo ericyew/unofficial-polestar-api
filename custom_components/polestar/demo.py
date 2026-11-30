@@ -402,6 +402,9 @@ class DemoVehicle:
             return {}
         return {"location_id": self._current_charge_location_id, "arrived_at": _NOW.seconds}
 
+    async def get_installed_software_version(self) -> str | None:
+        return "P2.8.1"
+
     async def get_climate_timers(self) -> list[ParkingClimateTimer]:
         return list(self._climate_timers)
 
