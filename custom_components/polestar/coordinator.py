@@ -12,10 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 from grpclib.const import Status as GrpcStatus
 from grpclib.exceptions import GRPCError
-from homeassistant.components import persistent_notification
+from homeassistant.core import callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from polestar_api.discovery import ChargeAmpLimits
 from polestar_api.exceptions import ApiError, AuthError, TokenExpiredError, is_unsupported_feature_error
 from polestar_api.models.availability import Availability
 from polestar_api.models.battery import Battery
@@ -32,25 +33,27 @@ from polestar_api.models.charging import (
 )
 from polestar_api.models.climate import ClimatizationInfo
 from polestar_api.models.climatization import HeatingIntensity
-from polestar_api.models.common import Location, ResponseStatusCode
+from polestar_api.models.common import Location, ResponseStatusCode, select_location_update
 from polestar_api.models.connectivity import ConnectivityInfo
 from polestar_api.models.dashboard import DashboardStatus
+from polestar_api.models.errors import CommandError
 from polestar_api.models.exterior import ExteriorStatus
 from polestar_api.models.health import Health
 from polestar_api.models.invocation import InvocationStatus
+from polestar_api.models.mycars import MyCarEntry
 from polestar_api.models.odometer import OdometerStatus
-from polestar_api.models.ota import CarSoftwareInfo, Scheduler
+from polestar_api.models.ota import CarSoftwareInfo, Scheduler, SoftwareState
 from polestar_api.models.parking_climate_timer import (
     ParkingClimateTimer,
     ParkingClimateTimerSettings,
 )
 from polestar_api.models.precleaning import PreCleaningInfo
+from polestar_api.models.privacy import PrivacySetting, PrivacySettingType
 from polestar_api.models.weather import WeatherReport
 
 from .const import CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL, STREAM_MAX_RETRIES, STREAM_RETRY_DELAY
 from .utils import (
     edited_climate_timer,
-    installed_software_version,
     local_utc_offset_minutes,
     same_climate_timer,
 )
@@ -90,15 +93,6 @@ _CLIMATE_TIMER_PENDING_TTL = 60.0
 # Attributes whose entities are disabled when the first poll succeeds but returns no data at all.
 _DISABLE_WHEN_EMPTY = ("precleaning",)
 
-# Coordinator attributes to re-read once a command finishes, keyed by invocation method.
-_INVOCATION_REFRESH_ATTRS: dict[str, tuple[str, ...]] = {
-    "Lock": ("exterior",),
-    "Unlock": ("exterior",),
-    "WindowControl": ("exterior",),
-    "ClimatizationStart": ("climate",),
-    "ClimatizationStop": ("climate",),
-    "PreCleaning": ("precleaning",),
-}
 _COMMAND_RESPONSE_STATUS_SUCCESS = {
     ResponseStatusCode.SUCCESS,
     ResponseStatusCode.WARNING,
@@ -134,8 +128,8 @@ class PolestarVehicleData:
     precleaning: PreCleaningInfo | None = None
     weather: WeatherReport | None = None
     software: CarSoftwareInfo | None = None
-    installed_software_version: str | None = None
     ota_schedule: Scheduler | None = None
+    mycars: MyCarEntry | None = None
     target_soc: TargetSocResponse | None = None
     amp_limit: AmpLimitResponse | None = None
     charge_timer: ChargeTimerResponse | None = None
@@ -144,12 +138,19 @@ class PolestarVehicleData:
     current_charge_location: dict[str, Any] | None = None
     climate_timers: list[ParkingClimateTimer] = field(default_factory=list)
     climate_timer_settings: ParkingClimateTimerSettings | None = None
+    # Polled: privacy settings per type.
+    privacy_settings: dict[PrivacySettingType, PrivacySetting] = field(default_factory=dict)
+    # Stream-only, unverified format: most recent command error, if any.
+    last_command_error: CommandError | None = None
+
+
+# Location attrs: ``location`` is stream-only; ``parked_location`` is polled and streamed.
+_LOCATION_ATTRS = frozenset({"location", "parked_location"})
 
 
 _FETCH_ATTRS: tuple[tuple[str, str], ...] = (
     ("battery", "get_battery"),
     ("exterior", "get_exterior"),
-    ("location", "get_location"),
     ("parked_location", "get_parked_location"),
     ("climate", "get_climate"),
     ("dashboard", "get_dashboard"),
@@ -159,8 +160,8 @@ _FETCH_ATTRS: tuple[tuple[str, str], ...] = (
     ("precleaning", "get_precleaning"),
     ("weather", "get_weather"),
     ("software", "get_software_info"),
-    ("installed_software_version", "get_installed_software_version"),
     ("ota_schedule", "get_ota_schedule"),
+    ("mycars", "get_mycars"),
     ("target_soc", "get_target_soc"),
     ("amp_limit", "get_amp_limit"),
     ("charge_timer", "get_charge_timer"),
@@ -169,6 +170,7 @@ _FETCH_ATTRS: tuple[tuple[str, str], ...] = (
     ("current_charge_location", "is_at_charge_location"),
     ("climate_timers", "get_climate_timers"),
     ("climate_timer_settings", "get_climate_timer_settings"),
+    ("privacy_settings", "get_privacy_settings"),
 )
 _FETCH_ATTR_LOOKUP = dict(_FETCH_ATTRS)
 
@@ -216,40 +218,7 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
         self._no_data_fetches: set[str] = set()
         self._climate_started_at: float | None = None
         self._last_started_values: dict[str, Any] = {}
-        self._command_failure_listeners: list[Callable[[], None]] = []
-        add_listener = getattr(vehicle, "add_invocation_listener", None)
-        self._remove_invocation_listener = add_listener(self._handle_invocation_result) if add_listener else None
-
-    def async_add_command_failure_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
-        """Call *listener* when a command that was accepted later fails; returns an unsubscribe."""
-        self._command_failure_listeners.append(listener)
-
-        def remove() -> None:
-            if listener in self._command_failure_listeners:
-                self._command_failure_listeners.remove(listener)
-
-        return remove
-
-    def _handle_invocation_result(self, method: str, response: Any) -> None:
-        """React to the final outcome of a remote command (it returns before the car has acted)."""
-        attrs = _INVOCATION_REFRESH_ATTRS.get(method, ())
-        if response.status in _COMMAND_INVOCATION_SUCCESS:
-            if attrs:
-                self._schedule_background_refresh(*attrs)
-            return
-
-        reason = response.message or response.status.name.replace("_", " ").lower()
-        _LOGGER.warning("Polestar %s command for %s failed: %s", method, self.vehicle.vin, reason)
-        persistent_notification.async_create(
-            self.hass,
-            f"The {method} command was accepted but the car did not complete it: {reason}.",
-            title="Polestar command failed",
-            notification_id=f"polestar_command_failed_{self.vehicle.vin}_{method}",
-        )
-        for listener in list(self._command_failure_listeners):
-            listener()
-        if attrs:
-            self._schedule_background_refresh(*attrs)
+        self.charge_amp_limits: ChargeAmpLimits | None = None
 
     @staticmethod
     def _command_succeeded(response: Any) -> bool:
@@ -413,21 +382,10 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
         if self.data is None:
             self._record_no_data_fetches()
         data = replace(self.data or previous, **values)
-        self._update_installed_version_cache(data)
+        self._update_installed_version_cache(data.software, data.mycars)
         self._unsupported_commands.clear()
         self._restart_dead_streams()
         return data
-
-    def _async_push_data(self, data: PolestarVehicleData) -> None:
-        """Publish new data to listeners without restarting the poll timer.
-
-        ``async_set_updated_data`` reschedules the next full poll. Streams push
-        roughly every minute, so using it here meant the periodic poll never ran
-        and poll-only values (target SOC, amp limit, charge timers) went stale.
-        """
-        self.data = data
-        self.last_update_success = True
-        self.async_update_listeners()
 
     async def async_request_attrs_refresh(self, *attrs: str) -> None:
         """Refresh only the requested coordinator attributes."""
@@ -441,9 +399,22 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
             return
 
         data = replace(previous, **values)
-        if "software" in values or "installed_software_version" in values:
-            self._update_installed_version_cache(data)
+        if "software" in values or "mycars" in values:
+            self._update_installed_version_cache(data.software, data.mycars)
         self._async_push_data(data)
+
+    @callback
+    def _async_push_data(self, data: PolestarVehicleData) -> None:
+        """Publish a partial update without resetting the poll timer.
+
+        async_set_updated_data() reschedules the next full refresh. Live
+        streams push roughly every minute, so using it here starves the
+        full poll, and attrs that are only polled (target SOC, amp limit,
+        charge timers, ...) never refresh until the integration reloads.
+        """
+        self.data = data
+        self.last_update_success = True
+        self.async_update_listeners()
 
     _STREAMS: dict[str, str] = {
         "battery": "stream_battery",
@@ -453,6 +424,8 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
         "exterior": "stream_exterior",
         "precleaning": "stream_precleaning",
         "odometer": "stream_odometer",
+        "availability": "stream_availability",
+        "last_command_error": "stream_errors",
     }
 
     async def async_start_streams(self) -> None:
@@ -485,12 +458,6 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
 
     async def async_shutdown(self) -> None:
         """Cancel any running stream tasks."""
-        if self._remove_invocation_listener is not None:
-            self._remove_invocation_listener()
-            self._remove_invocation_listener = None
-        cancel_follow_ups = getattr(self.vehicle, "cancel_invocation_follow_ups", None)
-        if cancel_follow_ups is not None:
-            await cancel_follow_ups()
         for task in self._stream_tasks.values():
             task.cancel()
         if self._stream_tasks:
@@ -511,6 +478,8 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
                     consecutive_failures = 0
                     current = self.data or PolestarVehicleData()
                     merged_value = self._merge_partial_update(attr, getattr(current, attr), value)
+                    if attr in _LOCATION_ATTRS and merged_value is None:
+                        continue  # stale or unchanged location, nothing to publish
                     self._async_push_data(replace(current, **{attr: merged_value}))
             except asyncio.CancelledError:
                 raise
@@ -518,7 +487,7 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
                 _LOGGER.warning("Live %s stream auth failure for %s: %s", attr, self.vehicle.vin, err)
                 await asyncio.sleep(STREAM_RETRY_DELAY)
             except GRPCError as err:
-                if err.status == GrpcStatus.UNIMPLEMENTED:
+                if err.status in (GrpcStatus.UNIMPLEMENTED, GrpcStatus.NOT_FOUND):
                     _LOGGER.debug("Live %s stream not supported for %s, stopping", attr, self.vehicle.vin)
                     self._unsupported_streams.add(attr)
                     return
@@ -556,6 +525,8 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
             return None
         if attr == "exterior" and previous is not None:
             return result.merge(previous)
+        if attr in _LOCATION_ATTRS:
+            return select_location_update(previous, result)
         return result
 
     async def async_refresh_after_command(self, *attrs: str) -> None:
@@ -976,8 +947,24 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
             return software.software_id
         raise HomeAssistantError("No OTA software id is available for this vehicle")
 
-    def _update_installed_version_cache(self, data: PolestarVehicleData) -> None:
-        """Track the best known installed version for the update entity and device page."""
-        version = installed_software_version(data)
-        if version:
-            self._installed_version_cache = version
+    def _update_installed_version_cache(
+        self, software: CarSoftwareInfo | None, mycars: MyCarEntry | None = None,
+    ) -> None:
+        """Track the best known installed version for OTA entity state.
+
+        MyCars is the installed version; OTA discovery only reports the
+        offered one, which equals installed once the install completes.
+        """
+        if mycars is not None and mycars.details and mycars.details.installed_software_version:
+            self._installed_version_cache = mycars.details.installed_software_version
+            return
+        if (
+            software is not None
+            and software.new_sw_version
+            and software.state in {
+                SoftwareState.UNKNOWN,
+                SoftwareState.INSTALLATION_COMPLETED,
+                SoftwareState.INSTALLATION_UNKNOWN,
+            }
+        ):
+            self._installed_version_cache = software.new_sw_version

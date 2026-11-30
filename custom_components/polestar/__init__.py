@@ -5,22 +5,34 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import httpx
+
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 
 from .const import CONF_DEMO, CONF_VIN, DOMAIN, PLATFORMS
 from .coordinator import PolestarCoordinator
 from .demo import DemoVehicle
 from polestar_api import PolestarApi, Vehicle
-from polestar_api.exceptions import ApiError, AuthError
+from polestar_api.exceptions import ApiError, AuthError, NetworkError
 from .services import async_register_services, async_unregister_services
 from .token_store import HassTokenStore
 
 _LOGGER = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _is_transient(err: Exception) -> bool:
+    """True for errors worth retrying: no network, timeouts, Polestar 5xx/429."""
+    if isinstance(err, httpx.HTTPStatusError):
+        code = err.response.status_code
+        return code >= 500 or code == 429
+    if isinstance(err, ApiError):
+        return err.status_code is not None and (err.status_code >= 500 or err.status_code == 429)
+    return isinstance(err, (httpx.TransportError, NetworkError, TimeoutError, OSError))
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -32,7 +44,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     password = entry.data[CONF_PASSWORD]
     configured_vin = entry.data[CONF_VIN]
 
-    token_store = HassTokenStore(hass, entry.entry_id)
+    token_store = HassTokenStore(hass, entry.entry_id, email)
     api = PolestarApi(email, password, token_store=token_store)
 
     try:
@@ -50,8 +62,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except AuthError as err:
         await api.close()
         raise ConfigEntryAuthFailed(str(err)) from err
-    except Exception:
+    except Exception as err:
         await api.close()
+        if _is_transient(err):
+            # Network down / DNS not ready / Polestar unreachable at startup:
+            # let HA retry the setup instead of failing for good.
+            raise ConfigEntryNotReady(f"Polestar not reachable: {type(err).__name__}") from err
         raise
 
     vehicle = next((v for v in vehicles if v.vin == configured_vin), None)
@@ -69,7 +85,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await vehicle.async_load_car_information()
 
     coordinator = PolestarCoordinator(hass, vehicle, entry)
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        # Per-car charge current range, as the app uses for its +/- control.
+        coordinator.charge_amp_limits = await api.get_charge_amp_limits(vehicle.vin)
+    except Exception as err:  # noqa: BLE001 - optional; fall back to defaults
+        _LOGGER.debug("Charge amp limits unavailable: %s", err)
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except Exception:
+        await api.close()
+        raise
     await coordinator.async_start_streams()
     coordinators: dict[str, PolestarCoordinator] = {vehicle.vin: coordinator}
 

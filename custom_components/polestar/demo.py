@@ -67,6 +67,7 @@ from polestar_api.models.health import (
     ServiceWarning,
     WasherFluidLevelWarning,
 )
+from polestar_api.models.mycars import CarDetails, MyCarEntry
 from polestar_api.models.ota import CarSoftwareInfo, ScheduleInfo, ScheduleSetBy, ScheduleStatus, Scheduler, SoftwareState
 from polestar_api.models.parking_climate_timer import (
     BatteryPreconditioning,
@@ -74,6 +75,7 @@ from polestar_api.models.parking_climate_timer import (
     ParkingClimateTimerSettings,
     SeatHeatingSettings,
 )
+from polestar_api.models.privacy import PrivacySetting, PrivacySettingType
 from polestar_api.models.precleaning import (
     PreCleaningErrorType,
     PreCleaningInfo,
@@ -284,6 +286,22 @@ class DemoVehicle:
             speed=0,
         )
 
+    async def get_privacy_settings(self):
+        """Demo privacy settings, keyed by type like the real poll."""
+        return {
+            PrivacySettingType.PRIVACY_SETTING: PrivacySetting(
+                setting_type=PrivacySettingType.PRIVACY_SETTING,
+                service_id="demo-service-id",
+                enabled=True,
+                read_only=True,
+            ),
+            PrivacySettingType.VEHICLE_LOCATION_SHARING: PrivacySetting(
+                setting_type=PrivacySettingType.VEHICLE_LOCATION_SHARING,
+                enabled=True,
+                read_only=True,
+            ),
+        }
+
     async def get_climate(self) -> ClimatizationInfo:
         if self._climate_on:
             return ClimatizationInfo(
@@ -402,8 +420,14 @@ class DemoVehicle:
             return {}
         return {"location_id": self._current_charge_location_id, "arrived_at": _NOW.seconds}
 
-    async def get_installed_software_version(self) -> str | None:
-        return "P2.8.1"
+    async def get_mycars(self) -> MyCarEntry:
+        return MyCarEntry(details=CarDetails(
+            vin=self.vin,
+            model_name=self.model_name,
+            model_year=str(self.model_year),
+            installed_software_version="P2.8.1",
+            market="SE",
+        ))
 
     async def get_climate_timers(self) -> list[ParkingClimateTimer]:
         return list(self._climate_timers)

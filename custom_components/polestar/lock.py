@@ -47,6 +47,12 @@ class PolestarLock(PolestarEntity, LockEntity):
         self._cancel_pending_timeout: Callable[[], None] | None = None
 
     @property
+    def is_locked(self) -> bool | None:
+        if self.coordinator.data and self.coordinator.data.exterior:
+            return self.coordinator.data.exterior.is_locked
+        return None
+
+    @property
     def is_locking(self) -> bool:
         return self._pending_locked is True
 
@@ -57,10 +63,9 @@ class PolestarLock(PolestarEntity, LockEntity):
     def _start_pending(self, locked: bool) -> None:
         """Show locking/unlocking until the car reports the new state or the timeout expires."""
         self._clear_pending()
-        if self.is_locked == locked:
-            return
-        self._pending_locked = locked
-        self._cancel_pending_timeout = async_call_later(self.hass, PENDING_TIMEOUT, self._pending_expired)
+        if self.is_locked != locked:
+            self._pending_locked = locked
+            self._cancel_pending_timeout = async_call_later(self.hass, PENDING_TIMEOUT, self._pending_expired)
         self.async_write_ha_state()
 
     def _clear_pending(self) -> None:
@@ -81,20 +86,9 @@ class PolestarLock(PolestarEntity, LockEntity):
             self._clear_pending()
         super()._handle_coordinator_update()
 
-    def _handle_command_failure(self) -> None:
-        if self._pending_locked is not None:
-            self._clear_pending()
-            self.async_write_ha_state()
-
     async def async_will_remove_from_hass(self) -> None:
         self._clear_pending()
         await super().async_will_remove_from_hass()
-
-    @property
-    def is_locked(self) -> bool | None:
-        if self.coordinator.data and self.coordinator.data.exterior:
-            return self.coordinator.data.exterior.is_locked
-        return None
 
     async def async_lock(self, **kwargs: Any) -> None:
         self._start_pending(True)

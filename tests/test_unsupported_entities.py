@@ -363,16 +363,6 @@ async def test_precleaning_fetch_failure_does_not_disable_entities(monkeypatch):
     assert coordinator.is_fetch_supported("precleaning")
 
 
-def test_steering_wheel_heating_is_on_off(monkeypatch):
-    _load(monkeypatch, FakeRegistry())
-    utils = sys.modules["_polestar_unsupported_under_test.utils"]
-
-    assert utils.normalise_steering_wheel_option("level1") == "level3"
-    assert utils.normalise_steering_wheel_option("level2") == "level3"
-    assert utils.normalise_steering_wheel_option("level3") == "level3"
-    assert utils.normalise_steering_wheel_option("off") == "off"
-    assert utils.normalise_steering_wheel_option("unspecified") == "unspecified"
-
 
 def _new_coordinator(module, supports_charge_locations):
     vehicle = FakeVehicle({})

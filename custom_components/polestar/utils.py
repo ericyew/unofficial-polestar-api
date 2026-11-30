@@ -11,7 +11,6 @@ from homeassistant.util import dt as dt_util
 
 from polestar_api.models.charge_location import ChargeLocation
 from polestar_api.models.common import Timestamp, Weekday
-from polestar_api.models.ota import SoftwareState
 from polestar_api.models.parking_climate_timer import ParkingClimateTimer
 
 
@@ -68,16 +67,6 @@ def timestamp_to_iso(value: Timestamp | None) -> str | None:
     return dt_value.isoformat()
 
 
-def installed_software_version(data: Any) -> str | None:
-    """The version on the car; the OTA record counts only once its install has completed."""
-    if data.installed_software_version:
-        return data.installed_software_version
-    software = data.software
-    if software is not None and software.state == SoftwareState.INSTALLATION_COMPLETED:
-        return software.new_sw_version or None
-    return None
-
-
 def serialize_weekdays(days: tuple[Weekday, ...]) -> list[str]:
     """Serialize weekdays as lowercase names."""
     return [day.name.lower() for day in days]
@@ -128,11 +117,6 @@ def serialize_charge_location(location: ChargeLocation) -> dict[str, Any]:
             for departure in location.departure_times
         ],
     }
-
-
-def normalise_steering_wheel_option(option: str) -> str:
-    """On a car with one steering wheel heat level, any heated level runs as level3."""
-    return "level3" if option in ("level1", "level2") else option
 
 
 def climate_end_time(climate) -> float | None:

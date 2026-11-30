@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
 
 from .models.availability import Availability
@@ -30,6 +31,9 @@ from .models.exterior import ExteriorStatus
 from .models.health import Health
 from .models.honkflash import HonkFlashAction, HonkAndFlashResponse
 from .models.locks import CarLockResponse, CarUnlockResponse, LockAlarmLevel, LockFeedback, UnlockFeedback, TrunkUnlockResponse
+from .models.errors import CommandError
+from .models.mycars import MyCarEntry
+from .models.privacy import PrivacySetting, PrivacySettingType
 from .models.odometer import OdometerStatus
 from .models.wakeup import WakeUpReason, WakeUpResponse
 from .models.weather import WeatherReport
@@ -42,13 +46,16 @@ from .services.charge_now import ChargeNowServiceClient
 from .services.charge_timer import ChargeTimerServiceClient
 from .services.climate import ClimateServiceClient
 from .services.dashboard import DashboardServiceClient
+from .services.errors import ErrorServiceClient
 from .services.exterior import ExteriorServiceClient
 from .services.health import HealthServiceClient
 from .services.car_information import CarInformationServiceClient
 from .services.invocation import InvocationServiceClient
 from .services.location import LocationServiceClient
+from .services.mycars import MyCarsServiceClient
 from .services.odometer import OdometerServiceClient
 from .services.ota import OtaServiceClient
+from .services.privacy import PrivacyServiceClient
 from .services.parking_climate_timer import ParkingClimateTimerServiceClient
 from .services.precleaning import PreCleaningServiceClient
 from .services.target_soc import TargetSocServiceClient
@@ -56,6 +63,8 @@ from .services.weather import WeatherServiceClient
 
 if TYPE_CHECKING:
     from .connection import GrpcConnection
+
+_LOGGER = logging.getLogger(__name__)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -88,7 +97,6 @@ class Vehicle:
         self.reports_avg_consumption_since_charge: bool | None = None
         self.supports_rear_seat_heating: bool | None = None
         self.max_climate_timers: int | None = None
-        self.steering_wheel_heat_levels: int | None = None
 
         self._amp_limit = AmpLimitServiceClient(connection, vin)
         self._availability = AvailabilityServiceClient(connection, vin)
@@ -99,14 +107,17 @@ class Vehicle:
         self._charge_timer = ChargeTimerServiceClient(connection, vin)
         self._climate = ClimateServiceClient(connection, vin)
         self._dashboard = DashboardServiceClient(connection, vin)
+        self._errors = ErrorServiceClient(connection, vin)
         self._exterior = ExteriorServiceClient(connection, vin)
         self._health = HealthServiceClient(connection, vin)
         self._invocation = InvocationServiceClient(connection, vin)
         self._location = LocationServiceClient(connection, vin)
+        self._mycars = MyCarsServiceClient(connection, vin)
         self._odometer = OdometerServiceClient(connection, vin)
         self._ota = OtaServiceClient(connection, vin)
         self._parking_climate_timer = ParkingClimateTimerServiceClient(connection, vin)
         self._precleaning = PreCleaningServiceClient(connection, vin)
+        self._privacy = PrivacyServiceClient(connection, vin)
         self._target_soc = TargetSocServiceClient(connection, vin)
         self._weather = WeatherServiceClient(connection, vin)
 
@@ -140,7 +151,6 @@ class Vehicle:
             self.supports_rear_seat_heating = bool(car.parking_climatization.supports_rear_seats_settings)
             timers = car.parking_climatization.timers
             self.max_climate_timers = timers.max_number if timers is not None else 0
-            self.steering_wheel_heat_levels = car.parking_climatization.steering_wheel_setting_levels or None
         if car is not None and car.locks is not None:
             self.supports_window_control = bool(car.locks.supports_window_control)
             self.supports_sunroof_control = bool(car.locks.supports_sunroof_control)
@@ -149,16 +159,6 @@ class Vehicle:
             if self.model_year is None and car.model_year.isdigit():
                 self.model_year = int(car.model_year)
         self.registration_no = self.registration_no or my_car.registration_plate or None
-
-    async def get_installed_software_version(self) -> str | None:
-        """The software version on the car, as the car information service reports it.
-
-        The OTA record (``get_software_info``) can lag behind. Confirmed on a Polestar 4.
-        """
-        my_car = await self._car_information.get_my_car()
-        if my_car is None or my_car.car is None:
-            return None
-        return my_car.car.consumer_software_version or None
 
     # -- Battery --
 
@@ -343,6 +343,11 @@ class Vehicle:
         """Vehicle online status and unavailable reason (power saving, OTA, in use, etc.), or ``None`` if unavailable."""
         return await self._availability.get_latest()
 
+    async def stream_availability(self) -> AsyncIterator[Availability]:
+        """Real-time availability updates, including usage mode changes such as driving."""
+        async for status in self._availability.stream():
+            yield status
+
     # -- Windows --
 
     async def open_windows(self) -> ClimatizationResponse:
@@ -420,6 +425,50 @@ class Vehicle:
         """Temperature at the car's current location, or ``None`` if unavailable."""
         return await self._weather.get_report()
 
+    # -- MyCars --
+
+    async def get_mycars(self) -> MyCarEntry | None:
+        """Vehicle identity + installed software version.
+
+        Unlike get_software_info() below, this reports the currently
+        installed version regardless of whether an OTA update is pending —
+        see MyCarsServiceClient's docstring for why the two differ.
+        """
+        return await self._mycars.get_mycars()
+
+    async def async_load_model_name(self) -> None:
+        """Fill in ``model_name`` from MyCars when discovery did not provide it.
+
+        The vehicle list can return only the VIN. A failure leaves the vehicle unchanged.
+        """
+        if self.model_name:
+            return
+        try:
+            entry = await asyncio.wait_for(self.get_mycars(), timeout=15)
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("Could not load the model name from MyCars", exc_info=True)
+            return
+        if entry is not None and entry.details is not None and entry.details.model_name:
+            self.model_name = entry.details.model_name
+
+    # -- Privacy --
+
+    async def get_privacy_settings(self) -> dict[PrivacySettingType, PrivacySetting] | None:
+        """Current privacy settings keyed by type (one short stream read)."""
+        return await self._privacy.get()
+
+    async def stream_privacy_settings(self) -> AsyncIterator[PrivacySetting]:
+        """Privacy settings; each message is one setting (merge by ``setting_type``)."""
+        async for setting in self._privacy.stream():
+            yield setting
+
+    # -- Errors --
+
+    async def stream_errors(self) -> AsyncIterator[CommandError]:
+        """Last command errors (unverified format — see services/errors.py)."""
+        async for error in self._errors.stream():
+            yield error
+
     # -- OTA --
 
     async def get_software_info(self) -> CarSoftwareInfo | None:
@@ -481,18 +530,6 @@ class Vehicle:
         """Real-time pre-cleaning status updates."""
         async for status in self._precleaning.stream():
             yield status
-
-    def add_invocation_listener(self, listener) -> Callable[[], None]:
-        """Be told the final outcome of each remote command (lock, climate, honk, ...).
-
-        *listener(method, response)* receives the last ``InvocationResponse`` the
-        server sent for the command. Returns a function that removes the listener.
-        """
-        return self._invocation.add_listener(listener)
-
-    async def cancel_invocation_follow_ups(self) -> None:
-        """Stop following in-flight command streams (call on shutdown)."""
-        await self._invocation.cancel_follow_ups()
 
     async def start_precleaning(self) -> None:
         """Start cabin air quality pre-cleaning."""

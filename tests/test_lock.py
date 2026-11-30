@@ -142,21 +142,6 @@ async def test_no_pending_state_when_already_in_target_state(monkeypatch):
     assert timers.scheduled == []
 
 
-@pytest.mark.asyncio
-async def test_command_failure_after_accept_clears_pending_state(monkeypatch):
-    timers = Timers()
-    module = _load_lock(monkeypatch, timers)
-    entity, _ = _lock(module, locked=True)
-
-    await entity.async_unlock()
-    assert entity.is_unlocking is True
-
-    entity._handle_command_failure()
-
-    assert entity.is_unlocking is False
-    assert timers.cancelled == 1
-
-
 def _tailgate(module, lock_status, *, fail: bool = False):
     calls = {"unlock_trunk": 0, "lock": 0}
     status = SimpleNamespace(lock_status=lock_status)

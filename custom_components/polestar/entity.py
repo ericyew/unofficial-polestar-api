@@ -26,9 +26,8 @@ class OptimisticStateMixin:
     Call `_set_optimistic(value)` right after a command succeeds to display
     the new value immediately, and read state through `_resolve_optimistic`
     instead of the raw coordinator value. The override is dropped as soon as
-    the coordinator reports a matching value, when the command later turns
-    out to have failed, or after `_OPTIMISTIC_TTL` seconds if the car never
-    confirms it (the state is rewritten at that point).
+    the coordinator reports a matching value, or after `_OPTIMISTIC_TTL`
+    seconds if the car never confirms it (the state is rewritten then).
     """
 
     _OPTIMISTIC_TTL = 60.0
@@ -50,8 +49,8 @@ class OptimisticStateMixin:
 
     def _drop_optimistic(self) -> None:
         self._cancel_timer()
-        self._optimistic_deadline = 0.0
         self._optimistic_value = None
+        self._optimistic_deadline = 0.0
 
     def _clear_optimistic(self) -> None:
         self._drop_optimistic()
@@ -61,10 +60,6 @@ class OptimisticStateMixin:
     def _optimistic_expired(self, _now: Any) -> None:
         self._cancel_optimistic_timer = None
         self._clear_optimistic()
-
-    def _handle_command_failure(self) -> None:
-        if self._optimistic_deadline:
-            self._clear_optimistic()
 
     async def async_will_remove_from_hass(self) -> None:
         self._cancel_timer()
@@ -89,13 +84,6 @@ class PolestarEntity(CoordinatorEntity[PolestarCoordinator]):
     def __init__(self, coordinator: PolestarCoordinator) -> None:
         super().__init__(coordinator)
         self._vehicle = coordinator.vehicle
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        self.async_on_remove(self.coordinator.async_add_command_failure_listener(self._handle_command_failure))
-
-    def _handle_command_failure(self) -> None:
-        """A command that was accepted later failed; subclasses revert any local override."""
 
     @property
     def device_info(self) -> DeviceInfo:

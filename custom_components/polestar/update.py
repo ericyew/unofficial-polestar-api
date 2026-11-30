@@ -19,7 +19,7 @@ from .const import DOMAIN
 from .coordinator import PolestarCoordinator
 from .entity import PolestarEntity
 from polestar_api.models.ota import SoftwareState
-from .utils import enum_name, installed_software_version, timestamp_to_iso
+from .utils import enum_name, timestamp_to_iso
 
 _IN_PROGRESS_STATES = {
     SoftwareState.DOWNLOAD_STARTED,
@@ -89,13 +89,27 @@ class PolestarOtaUpdate(PolestarEntity, UpdateEntity, RestoreEntity):
     def available(self) -> bool:
         if not super().available or self.coordinator.data is None:
             return False
-        return self.coordinator.data.software is not None or self.installed_version is not None
+        return self.coordinator.data.software is not None or self.coordinator.data.mycars is not None
 
     @property
     def installed_version(self) -> str | None:
         if self.coordinator.installed_version_cache:
             return self.coordinator.installed_version_cache
-        return installed_software_version(self.coordinator.data) if self.coordinator.data else None
+        data = self.coordinator.data
+        if data and data.mycars and data.mycars.details and data.mycars.details.installed_software_version:
+            return data.mycars.details.installed_software_version
+        if (
+            data
+            and data.software
+            and data.software.new_sw_version
+            and data.software.state in {
+                SoftwareState.UNKNOWN,
+                SoftwareState.INSTALLATION_COMPLETED,
+                SoftwareState.INSTALLATION_UNKNOWN,
+            }
+        ):
+            return data.software.new_sw_version
+        return None
 
     @property
     def latest_version(self) -> str | None:

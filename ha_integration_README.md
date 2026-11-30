@@ -4,10 +4,10 @@ Unofficial Home Assistant custom integration for Polestar vehicles. Communicates
 
 ## Install
 
-Requires [HACS](https://hacs.xyz/) installed on your Home Assistant instance.
+This fork is installed as a HACS custom repository. Requires [HACS](https://hacs.xyz/).
 
 1. In HA, go to **HACS → ⋮ (top right) → Custom repositories**
-2. Paste `kildahldev/unofficial-polestar-api` and select **Integration**
+2. Paste `ericyew/unofficial-polestar-api` and select **Integration**
 3. Click **Add**, then find **Unofficial Polestar** in HACS and click **Download**
 4. Restart Home Assistant
 
@@ -15,6 +15,15 @@ Then add the integration via **Settings → Devices & Services → Add Integrati
 
 - **Secondary / guest accounts** (no vehicles listed): choose **"My vehicle is not listed"** and enter the VIN (Vehicle Identification Number) manually.
 - **Demo mode:** tick **Demo mode** on the first step and enter any VIN to get a fake vehicle with static data (no API connection needed).
+
+## Changing your Polestar email or password
+
+If your Polestar ID password (or email) changes, you don't need to remove and re-add the integration. The existing entry is kept, so all entities, history and dashboards carry over.
+
+- **Sign-in stops working:** Home Assistant prompts you to re-authenticate. Enter the current password, and update the email too if it changed.
+- **Change it proactively:** open the integration under **Settings → Devices & Services → Polestar**, click **⋮** on the vehicle entry and choose **Reconfigure**.
+
+The new credentials are checked before they are saved, and the account must have access to the same vehicle (VIN) as the entry it replaces. Guest / secondary accounts, which don't list any vehicles, are accepted.
 
 ## Entities
 

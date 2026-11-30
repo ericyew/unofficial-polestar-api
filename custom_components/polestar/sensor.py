@@ -62,7 +62,6 @@ from .utils import (
     climate_minutes_remaining,
     enum_name,
     enum_options,
-    installed_software_version,
     serialize_charge_location,
 )
 
@@ -115,6 +114,18 @@ def _current_charge_location_attrs(data: PolestarVehicleData) -> dict[str, Any]:
             attrs.update(serialize_charge_location(location))
             break
     return attrs
+
+
+def _command_error_attrs(error) -> dict[str, Any]:
+    if error is None:
+        return {}
+    moment = error.error_time.to_datetime() if error.error_time else None
+    return {
+        "error": error.error_code,
+        "error_name": error.error_name,
+        "action": error.action_code,
+        "error_time": moment.isoformat() if moment else None,
+    }
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -475,15 +486,45 @@ SENSORS: tuple[PolestarSensorDescription, ...] = (
         key="software_version",
         name="Software version",
         icon="mdi:update",
-        value_fn=installed_software_version,
+        # Installed version. MyCars reports what's on the car (same source
+        # as the app's Garage screen). OTA discovery's new_sw_version is the
+        # *offered* update, so only trust it once the install has completed.
+        value_fn=lambda d: (
+            d.mycars.details.installed_software_version
+            if d.mycars and d.mycars.details and d.mycars.details.installed_software_version
+            else d.software.new_sw_version
+            if d.software and d.software.state == SoftwareState.INSTALLATION_COMPLETED
+            else None
+        ),
+    ),
+    PolestarSensorDescription(
+        key="model_year",
+        name="Model year",
+        icon="mdi:calendar",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: d.mycars.details.model_year if d.mycars and d.mycars.details else None,
+    ),
+    PolestarSensorDescription(
+        key="market",
+        name="Market",
+        icon="mdi:earth",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: d.mycars.details.market if d.mycars and d.mycars.details else None,
     ),
     PolestarSensorDescription(
         key="software_state",
         name="Software state",
+        translation_key="software_state",
         device_class=SensorDeviceClass.ENUM,
         entity_category=EntityCategory.DIAGNOSTIC,
-        options=enum_options(SoftwareState, exclude_unspecified=False),
-        value_fn=lambda d: enum_name(d.software.state, allow_unspecified=True) if d.software else None,
+        # d.software is None when OTA discovery has nothing pending (a
+        # normal, common state — see MyCars vs OTA discovery distinction
+        # in models/mycars.py) — surface that plainly instead of falling
+        # through to HA's generic "Unknown" for a bare None value, which
+        # is indistinguishable in the UI from the real SoftwareState.UNKNOWN
+        # enum member.
+        options=[*enum_options(SoftwareState, exclude_unspecified=False), "no_update_available"],
+        value_fn=lambda d: enum_name(d.software.state, allow_unspecified=True) if d.software else "no_update_available",
     ),
     PolestarSensorDescription(
         key="climate_running_status",
@@ -608,6 +649,16 @@ SENSORS: tuple[PolestarSensorDescription, ...] = (
         attrs_fn=lambda d: {"locations": [serialize_charge_location(location) for location in d.charge_locations or ()]},
     ),
     PolestarSensorDescription(
+        key="last_command_error",
+        name="Last command error",
+        icon="mdi:alert-circle-outline",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        # Unverified against a live error; hidden by default.
+        entity_registry_enabled_default=False,
+        value_fn=lambda d: d.last_command_error.category if d.last_command_error else None,
+        attrs_fn=lambda d: _command_error_attrs(d.last_command_error),
+    ),
+    PolestarSensorDescription(
         key="current_charge_location",
         fetch_attr="current_charge_location",
         name="Current charge location",
@@ -627,6 +678,7 @@ async def async_setup_entry(
     data = hass.data[DOMAIN][entry.entry_id]
     for coordinator in data["coordinators"].values():
         entities = [PolestarSensor(coordinator, desc) for desc in SENSORS]
+        entities.append(PolestarRegistrationNumberSensor(coordinator))
         async_add_entities(async_filter_supported_entities(hass, coordinator, "sensor", entities))
 
 
@@ -653,3 +705,27 @@ class PolestarSensor(PolestarEntity, SensorEntity):
         if self.coordinator.data is None or self.entity_description.attrs_fn is None:
             return {}
         return self.entity_description.attrs_fn(self.coordinator.data)
+
+
+class PolestarRegistrationNumberSensor(PolestarEntity, SensorEntity):
+    """Registration number sensor.
+
+    Unlike every other sensor in this file, this isn't polled data — it
+    comes from vehicle.registration_no, fetched once via the app-backend
+    GraphQL GetVDMSCars query during initial setup (see discovery.py) and
+    already used to build the device's display name. Exposed here as its
+    own sensor since it's real, working data that just wasn't surfaced as
+    an entity before.
+    """
+
+    _attr_icon = "mdi:card-account-details"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_name = "Registration number"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{self._vehicle.vin}_registration_number"
+
+    @property
+    def native_value(self) -> str | None:
+        return self._vehicle.registration_no

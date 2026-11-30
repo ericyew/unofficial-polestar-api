@@ -72,7 +72,7 @@ def _polling_coordinator(module, during_fetch=lambda coordinator: None):
     coordinator.data = module.PolestarVehicleData(odometer="before-poll")
     coordinator._restart_dead_streams = lambda: None
     coordinator._unsupported_commands = set()
-    coordinator._update_installed_version_cache = lambda software: None
+    coordinator._update_installed_version_cache = lambda *args: None
 
     async def fetch(attrs, previous):
         during_fetch(coordinator)

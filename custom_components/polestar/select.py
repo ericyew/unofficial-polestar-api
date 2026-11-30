@@ -14,7 +14,6 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from .const import DOMAIN
 from .coordinator import PolestarCoordinator
 from .entity import OptimisticStateMixin, PolestarEntity, async_filter_supported_entities
-from .utils import normalise_steering_wheel_option
 from polestar_api.models.charging import ChargeTargetLevelSettingType
 from polestar_api.models.climatization import HeatingIntensity
 from polestar_api.models.parking_climate_timer import (
@@ -24,7 +23,6 @@ from polestar_api.models.parking_climate_timer import (
 )
 
 _HEATING_OPTIONS = ["unspecified", "off", "level1", "level2", "level3"]
-_STEERING_WHEEL_OPTIONS = ["unspecified", "off", "level3"]
 _LIVE_UPDATE_ELEMENTS = {
     "climate_front_left_seat": "front_left_seat",
     "climate_front_right_seat": "front_right_seat",
@@ -39,6 +37,8 @@ _HEATING_MAP = {
     "level2": HeatingIntensity.LEVEL2,
     "level3": HeatingIntensity.LEVEL3,
 }
+# Cars with one steering wheel heat level run it at level 3.
+_ONE_LEVEL_HEATING_OPTIONS = ["unspecified", "off", "level3"]
 _TARGET_SOC_OPTIONS = ["daily", "long_trip", "custom"]
 _TARGET_SOC_MAP = {
     "daily": ChargeTargetLevelSettingType.DAILY,
@@ -165,6 +165,14 @@ async def async_setup_entry(
         async_add_entities(async_filter_supported_entities(hass, coordinator, "select", entities))
 
 
+def _steering_wheel_levels(coordinator: PolestarCoordinator) -> int:
+    """Steering wheel heat levels the car reports, or 0 when unknown."""
+    mycars = coordinator.data.mycars if coordinator.data else None
+    details = mycars.details if mycars else None
+    climate = details.parking_climatization if details else None
+    return climate.steering_wheel_setting_levels if climate else 0
+
+
 class PolestarSelect(OptimisticStateMixin, PolestarEntity, RestoreEntity, SelectEntity):
     """Select entity for local command preferences."""
 
@@ -175,13 +183,17 @@ class PolestarSelect(OptimisticStateMixin, PolestarEntity, RestoreEntity, Select
         self.entity_description = description
         self._attr_unique_id = f"{self._vehicle.vin}_{description.key}"
         self.required_fetch = description.fetch_attr
-        # A car with one steering wheel heat level is on/off; it runs any heated level as level3.
-        self._steering_on_off = (
-            description.key == "climate_steering_wheel"
-            and getattr(self._vehicle, "steering_wheel_heat_levels", None) == 1
+        self._one_level_heat = (
+            description.key == "climate_steering_wheel" and _steering_wheel_levels(coordinator) == 1
         )
-        if self._steering_on_off:
-            self._attr_options = _STEERING_WHEEL_OPTIONS
+        if self._one_level_heat:
+            self._attr_options = _ONE_LEVEL_HEATING_OPTIONS
+
+    def _supported_option(self, option: str) -> str:
+        """Map a level the car does not have onto the one it runs instead."""
+        if self._one_level_heat and option in ("level1", "level2"):
+            return "level3"
+        return option
 
     async def async_added_to_hass(self) -> None:
         """Restore helper state."""
@@ -193,9 +205,7 @@ class PolestarSelect(OptimisticStateMixin, PolestarEntity, RestoreEntity, Select
         last_state = await self.async_get_last_state()
         if last_state is None or last_state.state in {"unknown", "unavailable"}:
             return
-        restored = last_state.state
-        if self._steering_on_off:
-            restored = normalise_steering_wheel_option(restored)
+        restored = self._supported_option(last_state.state)
         if restored in self.options:
             self._store_heating(restored)
 
@@ -216,8 +226,7 @@ class PolestarSelect(OptimisticStateMixin, PolestarEntity, RestoreEntity, Select
             return prefs.rear_left_seat.name.lower()
         if key == "climate_rear_right_seat":
             return prefs.rear_right_seat.name.lower()
-        name = prefs.steering_wheel.name.lower()
-        return normalise_steering_wheel_option(name) if self._steering_on_off else name
+        return self._supported_option(prefs.steering_wheel.name.lower())
 
     async def async_select_option(self, option: str) -> None:
         key = self.entity_description.key

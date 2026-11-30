@@ -1,4 +1,4 @@
-"""The installed version comes from the car information, not the OTA record."""
+"""The installed version comes from MyCars, and a stale OTA record offers nothing."""
 
 from __future__ import annotations
 
@@ -6,13 +6,11 @@ import importlib.util
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
-from polestar_api.models.car_information import CarDetails, MyCar
+from polestar_api.models.mycars import CarDetails, MyCarEntry
 from polestar_api.models.ota import CarSoftwareInfo, SoftwareState
-from polestar_api.vehicle import Vehicle
 
 from .test_unsupported_entities import FakeRegistry, _load, _stub
 
@@ -20,16 +18,8 @@ STALE = CarSoftwareInfo(new_sw_version="4.2.11", state=SoftwareState.INSTALLATIO
 OFFERED = CarSoftwareInfo(new_sw_version="4.4.0", state=SoftwareState.DOWNLOAD_READY)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("my_car", "expected"),
-    [(MyCar(car=CarDetails(consumer_software_version="4.3.0")), "4.3.0"), (MyCar(car=CarDetails()), None), (None, None)],
-)
-async def test_vehicle_reads_the_version_from_car_information(my_car, expected):
-    vehicle = Vehicle.__new__(Vehicle)
-    vehicle._car_information = SimpleNamespace(get_my_car=AsyncMock(return_value=my_car))
-
-    assert await vehicle.get_installed_software_version() == expected
+def _mycars(version: str | None) -> MyCarEntry | None:
+    return None if version is None else MyCarEntry(details=CarDetails(installed_software_version=version))
 
 
 @pytest.mark.parametrize(
@@ -44,10 +34,12 @@ async def test_vehicle_reads_the_version_from_car_information(my_car, expected):
 )
 def test_installed_version(monkeypatch, installed, software, expected):
     module, _ = _load(monkeypatch, FakeRegistry())
-    utils = sys.modules[f"{module.__package__}.utils"]
-    data = module.PolestarVehicleData(installed_software_version=installed, software=software)
+    coordinator = module.PolestarCoordinator.__new__(module.PolestarCoordinator)
+    coordinator._installed_version_cache = None
 
-    assert utils.installed_software_version(data) == expected
+    coordinator._update_installed_version_cache(software, _mycars(installed))
+
+    assert coordinator._installed_version_cache == expected
 
 
 def _update_entity(monkeypatch, software, installed="4.3.0"):
@@ -75,7 +67,7 @@ def _update_entity(monkeypatch, software, installed="4.3.0"):
     coordinator = coordinator_module.PolestarCoordinator.__new__(coordinator_module.PolestarCoordinator)
     coordinator.vehicle = SimpleNamespace(vin="TESTVIN")
     coordinator._installed_version_cache = installed
-    coordinator.data = coordinator_module.PolestarVehicleData(installed_software_version=installed, software=software)
+    coordinator.data = coordinator_module.PolestarVehicleData(mycars=_mycars(installed), software=software)
     return module, module.PolestarOtaUpdate(coordinator)
 
 
